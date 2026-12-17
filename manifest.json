@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "minstrel",
+  "version": "0.0.1",
+  "description": "GitHub の自分担当のプルリクエストをサイドパネルに表示する",
+  "permissions": [],
+  "background": { "service_worker": "background.js", "type": "module" }
+}
