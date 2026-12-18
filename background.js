@@ -1,6 +1,6 @@
-// サービスワーカー。chrome.* を呼ぶのはこの層（と UI）だけにし、判断は core/ に置く。
-import { greeting } from "./core/example.js";
+// サービスワーカー。ツールバーのアイコンを押すとサイドパネルが開くようにするだけ。
+// 状態は持たない。GitHub への問い合わせはサイドパネルのページ（panel.js）が行う。
 
-chrome.runtime.onInstalled.addListener(() => {
-  console.log(greeting(chrome.runtime.getManifest().name));
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
+  console.error("サイドパネルの設定に失敗しました", error);
 });
