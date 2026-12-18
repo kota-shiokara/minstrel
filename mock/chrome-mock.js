@@ -8,55 +8,54 @@
   const log = Reflect.get(window.parent, "mockLog");
 
   /**
-   * @param {Record<string, unknown>} initial
-   * @param {string} name
+   * chrome.storage.onChanged の聞き手。外枠に置き、同時に開いたパネルの間で共有する。
+   * @type {Set<(changes: Record<string, unknown>, area: string) => void>}
+   */
+  const listeners = Reflect.get(window.parent, "mockStorageListeners");
+
+  /**
+   * chrome.storage の代わり。中身は外枠に置くので、「読み込み直す」（＝パネルを開き直す）をまたいで残り、
+   * 同時に開いた 2 つのパネルからも同じものが見える（外枠のページごと再読み込みすると消える）。
+   * local は場面を切り替えても残り、session は場面の切り替えと「セッションを消す」（＝Chrome を起動し直す）で消える。
+   * @param {Record<string, unknown>} initial 外枠にまだ無いときだけ入れる値
+   * @param {"local" | "session"} name
    */
   function area(initial, name) {
-    const store = new Map(Object.entries(initial));
+    /** @type {Record<string, unknown>} */
+    const store = Reflect.get(
+      window.parent,
+      name === "local" ? "mockLocalStore" : "mockSessionStore",
+    );
+    for (const [key, value] of Object.entries(initial)) if (!(key in store)) store[key] = value;
     return {
       /** @param {string | string[]} keys */
       async get(keys) {
         /** @type {Record<string, unknown>} */
         const result = {};
-        for (const key of [keys].flat()) if (store.has(key)) result[key] = store.get(key);
+        // 実物と同じく、読むたびに写しを返す。
+        for (const key of [keys].flat())
+          if (key in store) result[key] = structuredClone(store[key]);
         return result;
       },
       /** @param {Record<string, unknown>} items */
       async set(items) {
-        for (const [key, value] of Object.entries(items)) store.set(key, value);
+        Object.assign(store, structuredClone(items));
         log(`storage.${name}.set: ${Object.keys(items).join(", ")}`);
+        // 実物と同じく、開いているパネル全部（自分も含む）に変化を知らせる。
+        const changes = Object.fromEntries(Object.keys(items).map((key) => [key, {}]));
+        for (const listener of listeners) listener(changes, name);
       },
       /** @param {string} key */
       async remove(key) {
-        store.delete(key);
+        delete store[key];
         log(`storage.${name}.remove: ${key}`);
       },
     };
   }
 
-  /**
-   * chrome.storage.local の代わり。中身は外枠に置くので、「読み込み直す」や場面の切り替えをまたいで残る
-   *（外枠のページごと再読み込みすると消える）。折りたたみの状態が残ることを確かめるため。
-   * @param {Record<string, unknown>} initial
-   */
-  function persistentArea(initial) {
-    /** @type {Record<string, unknown>} */
-    const kept = Reflect.get(window.parent, "mockLocalStore");
-    const local = area({ ...initial, ...kept }, "local");
-    return {
-      get: local.get,
-      /** @param {Record<string, unknown>} items */
-      async set(items) {
-        Object.assign(kept, items);
-        await local.set(items);
-      },
-      /** @param {string} key */
-      async remove(key) {
-        delete kept[key];
-        await local.remove(key);
-      },
-    };
-  }
+  // 時計。外枠の「時計を進める」で足したぶんだけ、Date.now() を先に進める。
+  const realNow = Date.now;
+  Date.now = () => realNow() + Reflect.get(window.parent, "mockClockOffset")();
 
   const tabs = scenario.tabs ?? [
     { id: 1, windowId: 1, index: 0, active: true, url: "https://example.com/" },
@@ -64,8 +63,16 @@
 
   const chromeMock = {
     storage: {
+      onChanged: {
+        /** @param {(changes: Record<string, unknown>, area: string) => void} listener */
+        addListener(listener) {
+          listeners.add(listener);
+          // 開き直したとき、閉じたパネルの聞き手を残さない。
+          window.addEventListener("pagehide", () => listeners.delete(listener));
+        },
+      },
       // 0.1.0 のトークンが残っている状態から始める（起動時に消されることを記録欄で見る）。
-      local: persistentArea(scenario.legacyToken ? { token: "mock-legacy-token" } : {}),
+      local: area(scenario.legacyToken ? { token: "mock-legacy-token" } : {}, "local"),
       session: area(scenario.cache ? { lastResult: scenario.cache } : {}, "session"),
     },
     tabs: {

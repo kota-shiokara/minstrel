@@ -1,11 +1,21 @@
 // サイドパネルの画面。chrome.* と DOM を触るのはここ。判断・整形は core/ に任せる。
-// 取得はこのページが見えている間だけ行う（開いた時・見える状態に戻った時・一定間隔・手動）。
+// 取得はこのページが見えている間だけ行う。開いた時・見える状態に戻った時は、前回の取得から
+// 間隔がたっていたときだけ取る。それ以外は、予約した時刻と、更新ボタンだけ（core/pacing.js）。
 
 import { normalizeCollapsed, sectionBadge, toggleCollapsed } from "./core/collapse.js";
 import { describeError } from "./core/errors.js";
+import {
+  decideFetch,
+  finished,
+  NO_PACING,
+  normalizePacing,
+  refreshButton,
+  resultLabel,
+  started,
+} from "./core/pacing.js";
 import { countLabel, readCache, relativeTime, toCache } from "./core/pulls.js";
 import { INBOX_PAGE, SECTIONS } from "./core/query.js";
-import { nextDelay, normalizeSettings } from "./core/settings.js";
+import { normalizeSettings } from "./core/settings.js";
 import { decideOpen, wantsNewTab } from "./core/tabs.js";
 import { fetchPulls } from "./github.js";
 
@@ -21,6 +31,16 @@ const COLLAPSED_KEY = "collapsed";
 const LEGACY_TOKEN_KEY = "token";
 // chrome.storage.session に置くもの（前回の結果。ブラウザを閉じると消える）。
 const CACHE_KEY = "lastResult";
+// 同じく session に置く、取得の記録（いつ取ったか・失敗の回数・止められている時刻）。
+// パネルを開き直しても、ほかのウィンドウのパネルとも、同じ記録で頻度を守る。
+const PACING_KEY = "pacing";
+
+// 取得中であることを、ほかのウィンドウのパネルと共有する鍵（Web Locks）。
+const LOCK_NAME = "minstrel-fetch";
+// ほかのパネルが取得中だったとき、結果を読みに行くまでの待ち時間。
+const LOCK_RETRY_MS = 3000;
+// setTimeout に渡す待ち時間の上限。長い待ちは、ここで一度起きて判断し直す。
+const MAX_TIMER_MS = 60 * 60_000;
 
 const LOGIN_URL = "https://github.com/login";
 
@@ -58,90 +78,166 @@ const state = {
   settings: normalizeSettings(undefined),
   /** @type {PanelData | null} */
   data: null,
-  /** 最後に取得できた時刻（ミリ秒）。 */
+  /** 表示している結果を取得した時刻（ミリ秒）。無ければ 0。 */
   fetchedAt: 0,
-  /** @type {import("./core/errors.js").FetchError | null} */
-  error: null,
+  /** 取得の記録。chrome.storage.session にあるものの写し。 */
+  /** @type {import("./core/pacing.js").Pacing} */
+  pacing: { ...NO_PACING },
+  /** 次の自動更新の時刻。予約していなければ null。 */
+  /** @type {number | null} */
+  nextAt: null,
   /** 折りたたんでいる区分の filter。 */
   /** @type {string[]} */
   collapsed: [],
-  /** 全体としては応答があったが、どの区分も読めなかった。 */
+  /** この画面での直近の取得で、応答はあったが、どの区分も読めなかった。 */
   allFailed: false,
-  /** 続けて失敗した回数。間隔を延ばすのに使う。 */
-  failures: 0,
   /** 画面の操作（タブを開くなど）に失敗したときの 1 行。 */
   actionError: "",
   loading: false,
-  slowed: false,
   settingsOpen: false,
-  /** 取得のたびに増やす。古い取得の結果を捨てるために使う。 */
-  generation: 0,
 };
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let timer;
+/** 更新ボタンが押せるようになる時刻に、表示を直すためのタイマー。 */
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let buttonTimer;
+/** この画面が、取るかどうかの判断〜取得の途中か。 */
+let busy = false;
 
 // ---- 取得 ----
 
 /**
- * PR を取得して画面に反映する。
- * @param {{ force?: boolean }} [options] force: 取得中でもやり直す（設定を変えたとき）
+ * session に置いた記録と前回の結果を読み直す。ほかのウィンドウのパネルが取っていれば、それを使う。
  */
-async function refresh({ force = false } = {}) {
-  if (state.loading && !force) return;
-  clearTimeout(timer);
-
-  state.generation += 1;
-  const generation = state.generation;
-  state.loading = true;
-  render();
-
-  const result = await fetchPulls();
-  // 待っている間に設定が変わっていたら、この結果は使わない。
-  if (generation !== state.generation) return;
-
-  state.loading = false;
-  if (result.ok) {
-    state.data = result.data;
-    state.error = null;
-    // 区分が 1 つでも読めていれば成功として数える。全部だめなら、間隔を延ばす。
-    state.allFailed = result.failed > 0 && result.failed === result.data.sections.length;
-    state.failures = state.allFailed ? state.failures + 1 : 0;
-    if (!state.allFailed) {
-      state.fetchedAt = Date.now();
-      await saveCache();
-    }
-  } else {
-    // 前回の結果（state.data）は残し、薄く表示する。
-    state.error = result.error;
-    state.allFailed = false;
-    state.failures += 1;
-  }
-  schedule();
-  render();
-}
-
-/** 次の取得を予約する。ページが見えていない間は予約しない。 */
-function schedule() {
-  clearTimeout(timer);
-  const { delayMs, slowed } = nextDelay({
-    intervalMinutes: state.settings.intervalMinutes,
-    failures: state.failures,
-    retryAfterSeconds: state.error?.retryAfterSeconds ?? null,
-  });
-  state.slowed = slowed;
-  if (document.hidden) return;
-  timer = setTimeout(() => void refresh(), delayMs);
-}
-
-async function saveCache() {
+async function loadShared() {
   try {
-    if (state.data) {
-      await chrome.storage.session.set({ [CACHE_KEY]: toCache(state.data, state.fetchedAt) });
+    const stored = await chrome.storage.session.get([CACHE_KEY, PACING_KEY]);
+    // 記録が無いとき（保存に失敗していた場合）は、この画面が覚えているものを使い続ける。
+    if (stored[PACING_KEY] !== undefined) {
+      state.pacing = normalizePacing(stored[PACING_KEY], Date.now());
+    }
+    const cached = readCache(stored[CACHE_KEY]);
+    if (cached && cached.fetchedAt > state.fetchedAt) {
+      state.data = cached.data;
+      state.fetchedAt = cached.fetchedAt;
+      state.allFailed = false;
     }
   } catch {
-    // 前回の結果を残せなくても、表示は続けられる。
+    // 読めなければ、この画面が覚えているもので判断する。
   }
+}
+
+/** @param {boolean} withResult 前回の結果も保存する */
+async function saveShared(withResult) {
+  try {
+    /** @type {Record<string, unknown>} */
+    const items = { [PACING_KEY]: state.pacing };
+    if (withResult && state.data) items[CACHE_KEY] = toCache(state.data, state.fetchedAt);
+    await chrome.storage.session.set(items);
+  } catch {
+    // 保存できなくても、この画面の中では記録を守れる。
+  }
+}
+
+/**
+ * ほかのパネル（別のウィンドウ）が取得中でなければ work を行う。
+ * @param {() => Promise<void>} work
+ * @returns {Promise<boolean>} 行ったか（ほかが取得中なら false）
+ */
+async function withFetchLock(work) {
+  if (!navigator.locks) {
+    await work();
+    return true;
+  }
+  return navigator.locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
+    if (!lock) return false;
+    await work();
+    return true;
+  });
+}
+
+/** @param {boolean} manual */
+function decide(manual) {
+  return decideFetch({
+    pacing: state.pacing,
+    hasResult: state.fetchedAt > 0,
+    intervalMinutes: state.settings.intervalMinutes,
+    now: Date.now(),
+    manual,
+  });
+}
+
+/** PR を取得して、結果と記録を保存する。取ってよいかの判断は呼ぶ側で済ませておく。 */
+async function fetchNow() {
+  // 取り始めたことを先に書く（ほかのパネルや、開き直した自分が、続けて取らないように）。
+  state.pacing = started(state.pacing, Date.now());
+  await saveShared(false);
+  state.loading = true;
+  render();
+  try {
+    const result = await fetchPulls();
+    const now = Date.now();
+    if (result.ok) {
+      state.data = result.data;
+      // 区分が 1 つでも読めていれば成功として数える。全部だめなら、間隔を延ばす。
+      state.allFailed = result.failed > 0 && result.failed === result.data.sections.length;
+      if (!state.allFailed) state.fetchedAt = now;
+      state.pacing = finished({
+        pacing: state.pacing,
+        now,
+        error: null,
+        allFailed: state.allFailed,
+      });
+      await saveShared(!state.allFailed);
+    } else {
+      // 前回の結果（state.data）は残し、薄く表示する。
+      state.allFailed = false;
+      state.pacing = finished({ pacing: state.pacing, now, error: result.error });
+      await saveShared(false);
+    }
+  } finally {
+    state.loading = false;
+  }
+}
+
+/**
+ * 取ってよければ取得して、画面に反映する。取らないときは、保存してある結果を出して次を予約する。
+ * @param {boolean} manual 利用者が明示的に頼んだか（更新ボタン・設定の保存）
+ */
+async function attempt(manual) {
+  if (busy) return;
+  busy = true;
+  clearTimeout(timer);
+  let ran = false;
+  try {
+    ran = await withFetchLock(async () => {
+      // 判断の直前に読み直す（ほかのパネルが取ったばかりかもしれない）。
+      await loadShared();
+      if (decide(manual).fetch) await fetchNow();
+    });
+    // ほかのパネルが取得中。少し待ってから、その結果を読みに行く。
+    if (!ran) await loadShared();
+  } finally {
+    busy = false;
+  }
+  schedule(ran ? 0 : LOCK_RETRY_MS);
+  render();
+}
+
+/**
+ * 次の自動更新を予約する。ページが見えていない間は予約しない。
+ * @param {number} [minDelayMs] 少なくともこれだけ待つ
+ */
+function schedule(minDelayMs = 0) {
+  clearTimeout(timer);
+  state.nextAt = null;
+  if (document.hidden) return;
+  const now = Date.now();
+  const decision = decide(false);
+  const at = Math.max(decision.fetch ? now : decision.at, now + minDelayMs);
+  state.nextAt = at;
+  timer = setTimeout(() => void attempt(false), Math.min(MAX_TIMER_MS, at - now));
 }
 
 // ---- PR を開く ----
@@ -308,8 +404,9 @@ function renderNotices() {
   /** @type {HTMLElement[]} */
   const lines = [];
   // 未ログインは、帯ではなく下の案内（#login）で伝える。
-  if (state.error && state.error.kind !== "login-required") {
-    const { text, action } = describeError(state.error);
+  const { error } = state.pacing;
+  if (error && error.kind !== "login-required") {
+    const { text, action } = describeError(error);
     const line = make("p", "error", text);
     if (action === "inbox") {
       const button = make("button", "link", "github.com で確かめる");
@@ -323,36 +420,65 @@ function renderNotices() {
     lines.push(line);
   }
   if (state.actionError) lines.push(make("p", "error", state.actionError));
-  if (state.slowed) {
+  const now = Date.now();
+  if (state.pacing.blockedUntil > now) {
+    lines.push(
+      make("p", "", `${clock(state.pacing.blockedUntil)} までは、↻ を押しても更新しません。`),
+    );
+  } else if (state.pacing.failures > 0) {
     lines.push(make("p", "", "取得に失敗したので、次の自動更新までの間隔を延ばしています。"));
   }
   dom.notices.replaceChildren(...lines);
 }
 
+/**
+ * @param {number} ms
+ * @returns {string} 「HH:MM」
+ */
+function clock(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 /** @returns {string} */
 function statusText() {
   if (state.loading) return "更新中…";
-  if (state.allFailed) return "取得できませんでした";
-  if (state.fetchedAt === 0) return "";
-  const time = new Date(state.fetchedAt).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return state.error ? `前回の結果（${time}）` : `最終更新 ${time}`;
+  if (state.allFailed) {
+    const next = resultLabel({ fetchedAt: 0, nextAt: state.nextAt, clock });
+    return next ? `取得できませんでした・${next}` : "取得できませんでした";
+  }
+  // 取り直していないときも、いつの結果かと、次の自動更新がいつかを出す。
+  return resultLabel({ fetchedAt: state.fetchedAt, nextAt: state.nextAt, clock });
+}
+
+/** 更新ボタンを、押せる・押せない（理由つき）に合わせる。 */
+function renderRefreshButton() {
+  clearTimeout(buttonTimer);
+  const button = refreshButton({ pacing: state.pacing, now: Date.now(), clock });
+  const label = button.enabled ? "今すぐ更新" : button.reason;
+  dom.refresh.disabled = state.loading || !button.enabled;
+  dom.refresh.title = label;
+  dom.refresh.setAttribute("aria-label", label);
+  if (!button.enabled) {
+    // 押せるようになる時刻に、表示を直す。
+    const wait = Math.min(MAX_TIMER_MS, Math.max(0, button.at - Date.now())) + 50;
+    buttonTimer = setTimeout(render, wait);
+  }
 }
 
 function render() {
-  const needsLogin = state.error?.kind === "login-required";
+  const { error } = state.pacing;
+  const needsLogin = error?.kind === "login-required";
   dom.listView.hidden = state.settingsOpen;
   dom.settingsView.hidden = !state.settingsOpen;
   dom.toggleSettings.setAttribute("aria-pressed", String(state.settingsOpen));
-  dom.refresh.disabled = state.loading;
+  renderRefreshButton();
   dom.status.textContent = statusText();
+  dom.status.title = dom.status.textContent;
 
   renderNotices();
   dom.login.hidden = !needsLogin;
   dom.sections.hidden = state.data === null;
-  dom.sections.classList.toggle("stale", state.error !== null);
+  dom.sections.classList.toggle("stale", error !== null);
   if (state.data) dom.sections.replaceChildren(...state.data.sections.map(renderSection));
 }
 
@@ -387,7 +513,7 @@ function onListClick(event) {
 dom.sections.addEventListener("click", onListClick);
 dom.sections.addEventListener("auxclick", onListClick);
 
-dom.refresh.addEventListener("click", () => void refresh());
+dom.refresh.addEventListener("click", () => void attempt(true));
 dom.toggleSettings.addEventListener("click", () => setSettingsOpen(!state.settingsOpen));
 dom.loginOpen.addEventListener(
   "click",
@@ -401,12 +527,29 @@ dom.prefsForm.addEventListener("submit", async (event) => {
   await chrome.storage.local.set({ [SETTINGS_KEY]: state.settings });
   dom.intervalInput.value = String(state.settings.intervalMinutes);
   dom.prefsSaved.textContent = "保存しました。";
-  void refresh({ force: true });
+  // 更新ボタンと同じ扱い（取ったばかり・止められている間は取らず、次の予約だけ新しい間隔に直す）。
+  void attempt(true);
+});
+
+// ほかのウィンドウのパネルが取得したら、その結果をすぐ出し、次の予約を合わせる（自分では取らない）。
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "session" || busy) return;
+  if (!(CACHE_KEY in changes) && !(PACING_KEY in changes)) return;
+  void loadShared().then(() => {
+    if (busy) return;
+    schedule();
+    render();
+  });
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearTimeout(timer);
-  else void refresh();
+  if (document.hidden) {
+    clearTimeout(timer);
+    state.nextAt = null;
+  } else {
+    // 前回の取得から間隔がたっていなければ、ここでは取らない。
+    void attempt(false);
+  }
 });
 
 // ---- 起動 ----
@@ -423,18 +566,10 @@ async function start() {
   // いまの区分の一覧に無い区分の状態は、ここで読み捨てる。
   state.collapsed = normalizeCollapsed(stored[COLLAPSED_KEY], SECTION_FILTERS);
 
-  // 前回の結果があれば、取得を待たずにまず出す。
-  try {
-    const cached = readCache((await chrome.storage.session.get(CACHE_KEY))[CACHE_KEY]);
-    if (cached) {
-      state.data = cached.data;
-      state.fetchedAt = cached.fetchedAt;
-    }
-  } catch {
-    // 読めなければ、取得した結果を待つ。
-  }
+  // 前回の結果と取得の記録を読み、まず出す。取るかどうかは attempt が決める。
+  await loadShared();
   render();
-  if (!document.hidden) await refresh();
+  if (!document.hidden) await attempt(false);
 }
 
 void start();

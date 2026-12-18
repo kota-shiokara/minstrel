@@ -241,10 +241,24 @@ for (const [key, scenario] of Object.entries(scenarios)) {
 }
 select.value = new URLSearchParams(location.search).get("scenario") ?? "list";
 
+const clockNote = el("clock", HTMLElement);
+/** 時計を進めたぶん（ミリ秒）。 */
+let clockOffset = 0;
+/** chrome.storage.session の中身。 @type {Record<string, unknown>} */
+const sessionStore = {};
+
+function clearSession() {
+  for (const key of Object.keys(sessionStore)) delete sessionStore[key];
+}
+
 // iframe の中の chrome-mock.js が読む。
 Object.assign(window, {
   /** chrome.storage.local の中身。iframe を読み込み直しても残す。 */
   mockLocalStore: {},
+  mockSessionStore: sessionStore,
+  /** chrome.storage.onChanged の聞き手（開いているパネルのぶん）。 */
+  mockStorageListeners: new Set(),
+  mockClockOffset: () => clockOffset,
   /** @returns {Scenario | undefined} */
   mockScenario: () => scenarios[select.value],
   /** @param {string} line */
@@ -265,7 +279,28 @@ async function load() {
   );
 }
 
-select.addEventListener("change", load);
+/**
+ * 時計を進める。予約済みのタイマーは進まないので、続けて「読み込み直す」を押して開き直す。
+ * @param {number} ms
+ */
+function advance(ms) {
+  clockOffset += ms;
+  clockNote.textContent = `時計: +${Math.round(clockOffset / 1000)} 秒`;
+}
+
+el("plus-10s", HTMLButtonElement).addEventListener("click", () => advance(10_000));
+el("plus-1m", HTMLButtonElement).addEventListener("click", () => advance(60_000));
+el("plus-10m", HTMLButtonElement).addEventListener("click", () => advance(600_000));
+el("clear-session", HTMLButtonElement).addEventListener("click", () => {
+  clearSession();
+  void load();
+});
+
+select.addEventListener("change", () => {
+  // 場面を変えたら、前の場面の結果と取得の記録は持ち越さない。
+  clearSession();
+  void load();
+});
 width.addEventListener("change", load);
 el("reload", HTMLButtonElement).addEventListener("click", load);
 await load();
