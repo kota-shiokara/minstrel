@@ -1,113 +1,109 @@
 // モックの外枠。場面を選び、panel.html に chrome-mock.js を差し込んで iframe に表示する。
 // 拡張そのものからは読み込まれない（開発時の確認用）。
 
+import { APP_PAGE, inboxBody, inboxPull, LOGIN_PAGE } from "../core/inbox.fixtures.js";
+
 /**
+ * github.com が返す 1 つの応答。body が文字列でなければ JSON にして返す。
  * @typedef {object} MockResponse
- * @property {number} status
- * @property {Record<string, string>} [headers]
  * @property {unknown} body
+ * @property {number} [status]
+ * @property {string} [url] リダイレクトをたどった後の URL
+ * @property {Record<string, string>} [headers]
  */
 
 /**
  * @typedef {object} Scenario
  * @property {string} label
- * @property {boolean} hasToken
- * @property {MockResponse | "network-error"} response
+ * @property {Record<string, MockResponse | "network-error">} responses filter の値ごとの応答
+ * @property {MockResponse | "network-error"} fallback responses に無い filter への応答
+ * @property {boolean} [legacyToken] 0.1.0 のトークンが chrome.storage.local に残っている
  * @property {{ id: number, windowId: number, index: number, active: boolean, url: string, lastAccessed?: number }[]} [tabs]
  * @property {unknown} [cache] chrome.storage.session に入っている前回の結果
  */
 
-/**
- * @param {number} number
- * @param {string} title
- * @param {Record<string, unknown>} [overrides]
- */
-function pr(number, title, overrides = {}) {
-  return {
-    number,
-    title,
-    url: `https://github.com/acme/widgets/pull/${number}`,
-    isDraft: false,
-    updatedAt: "2026-12-18T01:00:00Z",
-    repository: { nameWithOwner: "acme/widgets" },
-    author: { login: "me" },
-    reviewDecision: null,
-    commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
-    ...overrides,
-  };
-}
+const REPO = "example-org/example-repo";
+const minutesAgo = (/** @type {number} */ n) => new Date(Date.now() - n * 60_000).toISOString();
 
-/** @param {string} state */
-const ci = (state) => ({ nodes: [{ commit: { statusCheckRollup: { state } } }] });
+/** @type {MockResponse} */
+const empty = { body: inboxBody([]) };
 
-const mineNodes = [
-  pr(123, "検索結果のキャッシュを追加する", { reviewDecision: "APPROVED", commits: ci("SUCCESS") }),
-  pr(130, "設定画面を作り直す", { isDraft: true, commits: ci("PENDING") }),
-  pr(
-    45,
-    "とても長いタイトルの PR。折り返しても 2 行までで切れて、狭いサイドパネルでも崩れないことを確かめるための文章です",
-    {
-      url: "https://github.com/acme/a-very-long-repository-name-for-layout/pull/45",
-      repository: { nameWithOwner: "acme/a-very-long-repository-name-for-layout" },
-      reviewDecision: "CHANGES_REQUESTED",
-      commits: ci("FAILURE"),
-    },
-  ),
-  pr(7, "レビュー必須でないリポジトリの PR（状態なし）"),
-];
+/** @type {Record<string, MockResponse>} */
+const normal = {
+  "needs-action": {
+    body: inboxBody([
+      inboxPull(
+        45,
+        "とても長いタイトルの PR。折り返しても 2 行までで切れて、狭いサイドパネルでも崩れないことを確かめるための文章です",
+        {
+          permalink:
+            "https://github.com/example-org/a-very-long-repository-name-for-layout/pull/45",
+          repoNameWithOwner: "example-org/a-very-long-repository-name-for-layout",
+          commentCount: 12,
+          updatedAt: minutesAgo(5),
+        },
+      ),
+    ]),
+  },
+  "waiting-for-review": {
+    body: inboxBody([
+      inboxPull(123, "検索結果のキャッシュを追加する", {
+        commentCount: 1,
+        taskListItemCount: 7,
+        completeTaskListItemCount: 5,
+        updatedAt: minutesAgo(90),
+      }),
+      inboxPull(130, "設定画面を作り直す", { isDraft: true, updatedAt: minutesAgo(60 * 30) }),
+      inboxPull(140, "タイトルに <b>タグ</b> & 記号が入っている PR", {
+        titleHtml: "タイトルに <code>&lt;b&gt;</code> が入っている",
+        author: { displayLogin: "hubot" },
+        updatedAt: minutesAgo(60 * 24 * 9),
+      }),
+    ]),
+  },
+  "ready-to-merge": {
+    body: inboxBody([
+      inboxPull(9, "依存を更新する", {
+        permalink: "https://github.com/octocat/hello-world/pull/9",
+        repoNameWithOwner: "octocat/hello-world",
+        updatedAt: minutesAgo(1),
+      }),
+    ]),
+  },
+};
 
-const reviewNodes = [
-  pr(140, "API のエラー処理を直す", {
-    author: { login: "alice" },
-    reviewDecision: "REVIEW_REQUIRED",
-    commits: ci("SUCCESS"),
-  }),
-  pr(9, "依存を更新する", {
-    url: "https://github.com/other/tools/pull/9",
-    repository: { nameWithOwner: "other/tools" },
-    author: { login: "bob" },
-    commits: ci("ERROR"),
-  }),
-];
-
-/**
- * @param {unknown[]} mine
- * @param {unknown[]} review
- * @param {{ mineCount?: number, remaining?: number }} [options]
- */
-function data(mine, review, { mineCount = mine.length, remaining = 4990 } = {}) {
-  return {
-    viewer: { login: "me" },
-    mine: { issueCount: mineCount, nodes: mine },
-    review: { issueCount: review.length, nodes: review },
-    rateLimit: { cost: 1, remaining, resetAt: "2026-12-18T02:00:00Z" },
-  };
-}
-
-const okResponse = { status: 200, body: { data: data(mineNodes, reviewNodes) } };
+/** @type {MockResponse} */
+const loginRedirect = {
+  body: LOGIN_PAGE,
+  url: "https://github.com/login?return_to=https%3A%2F%2Fgithub.com%2Fpulls%2Finbox",
+};
 
 const cachedResult = {
   fetchedAt: Date.now() - 10 * 60_000,
   data: {
-    viewerLogin: "me",
-    rateLimit: null,
-    mine: {
-      count: 1,
-      items: [
-        {
-          url: "https://github.com/acme/widgets/pull/123",
-          repo: "acme/widgets",
-          number: 123,
-          title: "検索結果のキャッシュを追加する（前回の結果）",
-          isDraft: false,
-          author: "me",
-          updatedAt: "2026-12-18T01:00:00Z",
-          review: "approved",
-          ci: "success",
-        },
-      ],
-    },
-    review: { count: 0, items: [] },
+    sections: [
+      {
+        filter: "waiting-for-review",
+        title: "レビュー待ち",
+        unconfirmed: false,
+        count: 1,
+        warnings: [],
+        error: null,
+        items: [
+          {
+            url: `https://github.com/${REPO}/pull/123`,
+            repo: REPO,
+            number: 123,
+            title: "検索結果のキャッシュを追加する（前回の結果）",
+            isDraft: false,
+            author: "octocat",
+            commentCount: 1,
+            updatedAt: minutesAgo(120),
+            tasks: null,
+          },
+        ],
+      },
+    ],
   },
 };
 
@@ -115,111 +111,111 @@ const cachedResult = {
 const scenarios = {
   list: {
     label: "一覧（PR あり。#123 は別ウィンドウ、#140 は今のウィンドウで開いている）",
-    hasToken: true,
-    response: okResponse,
+    responses: normal,
+    fallback: empty,
+    legacyToken: true,
     tabs: [
       { id: 1, windowId: 1, index: 0, active: false, url: "https://example.com/" },
-      { id: 2, windowId: 1, index: 1, active: true, url: "https://github.com/acme/widgets/pulls" },
+      { id: 2, windowId: 1, index: 1, active: true, url: `https://github.com/${REPO}/pulls` },
       {
         id: 3,
         windowId: 1,
         index: 2,
         active: false,
-        url: "https://github.com/Acme/Widgets/pull/140/files?w=1",
+        url: "https://github.com/Example-Org/Example-Repo/pull/140/files?w=1",
         lastAccessed: 100,
       },
-      {
-        id: 4,
-        windowId: 2,
-        index: 0,
-        active: true,
-        url: "https://github.com/acme/widgets/pull/123",
-      },
-      {
-        id: 5,
-        windowId: 2,
-        index: 1,
-        active: false,
-        url: "https://github.com/acme/widgets/pull/1234",
-      },
+      { id: 4, windowId: 2, index: 0, active: true, url: `https://github.com/${REPO}/pull/123` },
+      { id: 5, windowId: 2, index: 1, active: false, url: `https://github.com/${REPO}/pull/1234` },
     ],
   },
-  empty: {
-    label: "空（PR なし）",
-    hasToken: true,
-    response: { status: 200, body: { data: data([], []) } },
+  empty: { label: "0 件（どの区分も PR なし）", responses: {}, fallback: empty },
+  login: { label: "未ログイン（ログイン画面に回される）", responses: {}, fallback: loginRedirect },
+  loginStale: {
+    label: "未ログイン（前回の結果あり）",
+    responses: {},
+    fallback: loginRedirect,
+    cache: cachedResult,
   },
-  noToken: { label: "トークン未設定", hasToken: false, response: okResponse },
   unauthorized: {
-    label: "401（トークンが無効）",
-    hasToken: true,
-    response: { status: 401, body: { message: "Bad credentials" } },
+    label: "未ログイン（401 が返る）",
+    responses: {},
+    fallback: { body: "", status: 401 },
   },
-  forbidden: {
-    label: "403（組織がトークンを許可していない）",
-    hasToken: true,
-    response: {
-      status: 403,
-      headers: { "x-ratelimit-remaining": "4000" },
-      body: { message: "Resource protected by organization SAML enforcement." },
+  htmlReturned: {
+    label: "データではなくページが返る（ログイン画面ではない HTML）",
+    responses: {},
+    fallback: { body: APP_PAGE },
+  },
+  shapeChanged: {
+    label: "形が変わった（どの区分も、知っている入れ物が無い）",
+    responses: {},
+    fallback: { body: { payload: { somethingElse: { items: [] } } } },
+  },
+  sectionFails: {
+    label: "区分ごとの失敗（1 つは形が違う、1 つは 404、1 つは読める）",
+    responses: {
+      ...normal,
+      "needs-action": { body: inboxBody(null) },
+      "ready-to-merge": { body: "Not Found", status: 404 },
     },
+    fallback: empty,
   },
-  network: { label: "通信に失敗", hasToken: true, response: "network-error" },
+  partial: {
+    label: "一部の項目が読めない・PR 以外が混ざる・総数が読めない",
+    responses: {
+      "needs-action": {
+        body: inboxBody(
+          [inboxPull(1, "読める行"), { foo: 1 }, inboxPull(2, "x", { itemType: "issue" })],
+          {
+            pageInfo: { totalPages: 1, totalCount: 3 },
+          },
+        ),
+      },
+      "waiting-for-review": {
+        body: inboxBody([{ permalink: `https://github.com/${REPO}/pull/7` }], { pageInfo: null }),
+      },
+      "ready-to-merge": { body: inboxBody([], { error: "Something went wrong" }) },
+    },
+    fallback: empty,
+  },
+  network: { label: "通信に失敗", responses: {}, fallback: "network-error" },
   staleNetwork: {
     label: "通信に失敗（前回の結果あり）",
-    hasToken: true,
-    response: "network-error",
+    responses: {},
+    fallback: "network-error",
     cache: cachedResult,
   },
   rateLimited: {
-    label: "利用上限に達した（前回の結果あり）",
-    hasToken: true,
-    response: {
-      status: 403,
-      headers: { "x-ratelimit-remaining": "0" },
-      body: { message: "API rate limit exceeded" },
-    },
+    label: "アクセス過多（429。前回の結果あり）",
+    responses: {},
+    fallback: { body: "", status: 429, headers: { "retry-after": "600" } },
     cache: cachedResult,
   },
-  lowRemaining: {
-    label: "利用上限が近い",
-    hasToken: true,
-    response: { status: 200, body: { data: data(mineNodes, reviewNodes, { remaining: 120 }) } },
+  server: {
+    label: "GitHub 側の障害（全区分 503）",
+    responses: {},
+    fallback: { body: "", status: 503 },
   },
-  partial: {
-    label: "一部だけ取得できた（data と errors）",
-    hasToken: true,
-    response: {
-      status: 200,
-      body: {
-        data: data(mineNodes.slice(0, 1), [null]),
-        errors: [
-          { type: "FORBIDDEN", message: "Resource not accessible by personal access token" },
-        ],
-      },
+  ssoRedirect: {
+    label: "シングルサインオンの画面に回される",
+    responses: {},
+    fallback: {
+      body: "<html><body>SSO</body></html>",
+      url: "https://github.com/orgs/example-org/sso",
     },
   },
   many: {
-    label: "30 件を超える",
-    hasToken: true,
-    response: {
-      status: 200,
-      body: {
-        data: data(
-          Array.from({ length: 30 }, (_, i) => pr(200 + i, `たくさんある PR その ${i + 1}`)),
-          reviewNodes,
-          { mineCount: 42 },
+    label: "1 ページに収まらない（総数 42、3 ページ）",
+    responses: {
+      "waiting-for-review": {
+        body: inboxBody(
+          Array.from({ length: 20 }, (_, i) => inboxPull(200 + i, `たくさんある PR その ${i + 1}`)),
+          { pageInfo: { currentPage: 1, totalPages: 3, totalCount: 42 } },
         ),
       },
     },
-  },
-  graphql: {
-    label: "クエリが拒否された",
-    hasToken: true,
-    response: {
-      status: 200,
-      body: { errors: [{ message: "Field 'x' doesn't exist on type 'PullRequest'" }] },
-    },
+    fallback: empty,
   },
 };
 
@@ -245,8 +241,24 @@ for (const [key, scenario] of Object.entries(scenarios)) {
 }
 select.value = new URLSearchParams(location.search).get("scenario") ?? "list";
 
+const clockNote = el("clock", HTMLElement);
+/** 時計を進めたぶん（ミリ秒）。 */
+let clockOffset = 0;
+/** chrome.storage.session の中身。 @type {Record<string, unknown>} */
+const sessionStore = {};
+
+function clearSession() {
+  for (const key of Object.keys(sessionStore)) delete sessionStore[key];
+}
+
 // iframe の中の chrome-mock.js が読む。
 Object.assign(window, {
+  /** chrome.storage.local の中身。iframe を読み込み直しても残す。 */
+  mockLocalStore: {},
+  mockSessionStore: sessionStore,
+  /** chrome.storage.onChanged の聞き手（開いているパネルのぶん）。 */
+  mockStorageListeners: new Set(),
+  mockClockOffset: () => clockOffset,
   /** @returns {Scenario | undefined} */
   mockScenario: () => scenarios[select.value],
   /** @param {string} line */
@@ -267,9 +279,28 @@ async function load() {
   );
 }
 
-select.addEventListener("change", load);
+/**
+ * 時計を進める。予約済みのタイマーは進まないので、続けて「読み込み直す」を押して開き直す。
+ * @param {number} ms
+ */
+function advance(ms) {
+  clockOffset += ms;
+  clockNote.textContent = `時計: +${Math.round(clockOffset / 1000)} 秒`;
+}
+
+el("plus-10s", HTMLButtonElement).addEventListener("click", () => advance(10_000));
+el("plus-1m", HTMLButtonElement).addEventListener("click", () => advance(60_000));
+el("plus-10m", HTMLButtonElement).addEventListener("click", () => advance(600_000));
+el("clear-session", HTMLButtonElement).addEventListener("click", () => {
+  clearSession();
+  void load();
+});
+
+select.addEventListener("change", () => {
+  // 場面を変えたら、前の場面の結果と取得の記録は持ち越さない。
+  clearSession();
+  void load();
+});
 width.addEventListener("change", load);
 el("reload", HTMLButtonElement).addEventListener("click", load);
 await load();
-
-export {};

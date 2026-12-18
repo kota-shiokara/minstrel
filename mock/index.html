@@ -45,6 +45,19 @@
         <label>幅 <input id="width" type="number" value="360" min="200" max="800" step="20" /></label>
         <button id="reload" type="button">読み込み直す</button>
       </p>
+      <p>
+        「読み込み直す」はパネルを開き直すのに当たる（前回の結果と取得の記録は残る）。
+        <button id="clear-session" type="button">セッションを消して開き直す</button>
+        は Chrome を起動し直すのに当たる。
+      </p>
+      <p>
+        時計を進める:
+        <button id="plus-10s" type="button">+10 秒</button>
+        <button id="plus-1m" type="button">+1 分</button>
+        <button id="plus-10m" type="button">+10 分</button>
+        <span id="clock">時計: +0 秒</span>
+        （予約済みのタイマーは進まない。進めたあとに「読み込み直す」）
+      </p>
       <h2>呼び出しの記録</h2>
       <pre id="log"></pre>
     </aside>

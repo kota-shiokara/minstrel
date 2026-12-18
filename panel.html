@@ -21,84 +21,40 @@
     <main id="list-view">
       <div id="notices" class="notices" aria-live="polite"></div>
 
-      <section id="setup" class="setup" hidden>
-        <h2>GitHub のトークンを設定してください</h2>
+      <section id="login" class="setup" hidden>
+        <h2>github.com にログインしてください</h2>
         <p>
-          PR の一覧を取得するには、読み取り専用の fine-grained personal access token が必要です。
+          PR の一覧は、このブラウザの github.com のログイン状態で取得します。ログインしたら、右上の ↻
+          を押してください。
         </p>
-        <button id="setup-open" type="button" class="primary">設定を開く</button>
+        <button id="login-open" type="button" class="primary">ログインページを開く</button>
       </section>
 
-      <div id="sections" hidden>
-        <section>
-          <h2>自分が出した PR <span id="mine-count" class="count"></span></h2>
-          <ul id="mine-list" class="pulls"></ul>
-        </section>
-        <section>
-          <h2>レビュー依頼 <span id="review-count" class="count"></span></h2>
-          <ul id="review-list" class="pulls"></ul>
-        </section>
-        <p id="viewer" class="viewer"></p>
-      </div>
+      <div id="sections" hidden></div>
     </main>
 
     <section id="settings-view" hidden>
       <h2>設定</h2>
 
-      <form id="token-form">
-        <label for="token-input">GitHub のトークン</label>
-        <p id="token-state" class="hint"></p>
-        <input
-          id="token-input"
-          type="password"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="github_pat_…"
-        />
-        <div class="row">
-          <button type="submit" class="primary">保存</button>
-          <button id="token-remove" type="button">トークンを削除</button>
-        </div>
-        <details>
-          <summary>トークンの作り方</summary>
-          <ol>
-            <li>
-              <a
-                href="https://github.com/settings/personal-access-tokens/new"
-                target="_blank"
-                rel="noreferrer"
-                >GitHub の fine-grained token 作成ページ</a
-              >を開く。
-            </li>
-            <li>Resource owner に、PR を見たいユーザーか組織を選ぶ。</li>
-            <li>Repository access で対象のリポジトリ（または全リポジトリ）を選ぶ。</li>
-            <li>
-              Repository permissions は次を <strong>Read-only</strong> にする: Metadata、Pull
-              requests、Commit statuses、Checks。書き込みの権限は要りません。
-            </li>
-          </ol>
-        </details>
-        <p class="hint">
-          トークンはこのブラウザの拡張機能の保存領域（chrome.storage.local）に<strong
-            >暗号化せずに</strong
-          >保存されます。ほかの端末には同期しません。送信先は api.github.com だけです。
-        </p>
-      </form>
-
       <form id="prefs-form">
         <label for="interval-input">更新の間隔（分）</label>
         <input id="interval-input" type="number" min="1" max="60" step="1" inputmode="numeric" />
-        <p class="hint">サイドパネルが開いている間だけ取得します。</p>
-        <label class="check">
-          <input id="team-input" type="checkbox" />
-          チーム宛てのレビュー依頼も含める
-        </label>
+        <p class="hint">
+          サイドパネルが開いている間だけ取得します。1 回の更新で、区分ごとに 1
+          回ずつ問い合わせます。失敗が続くと間隔を延ばします。
+        </p>
         <div class="row">
           <button type="submit" class="primary">保存</button>
           <span id="prefs-saved" class="hint" role="status"></span>
         </div>
       </form>
 
+      <p class="hint">
+        PR の一覧は、このブラウザの github.com のログイン状態で、GitHub の PR inbox
+        の画面が使っているのと同じ問い合わせをして取得します（読み取りだけで、GitHub
+        上の操作はしません）。トークンは使いません。公開された API
+        ではないので、GitHub 側の変更で取得できなくなることがあります。
+      </p>
       <p class="hint">
         開いているタブの URL は、押した PR を既に開いているタブを探すためだけに読みます。保存も送信もしません。
       </p>

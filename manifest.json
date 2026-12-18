@@ -1,12 +1,18 @@
 {
   "manifest_version": 3,
   "name": "minstrel",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "GitHub の自分担当のプルリクエストをサイドパネルに表示する",
   "minimum_chrome_version": "114",
   "action": { "default_title": "minstrel を開く" },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+S", "mac": "Command+S" },
+      "description": "サイドパネルを開く／閉じる"
+    }
+  },
   "side_panel": { "default_path": "panel.html" },
   "permissions": ["sidePanel", "storage", "tabs"],
-  "host_permissions": ["https://api.github.com/*"],
+  "host_permissions": ["https://github.com/*"],
   "background": { "service_worker": "background.js", "type": "module" }
 }

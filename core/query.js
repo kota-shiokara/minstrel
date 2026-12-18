@@ -1,83 +1,62 @@
-// GitHub GraphQL に送るリクエストを組み立てる（docs/design.md 5章）。
-// 検索 2 本を 1 クエリにまとめ、Draft・レビュー状態・CI まで一度に取る。
-
-/** 1 区分あたりに取る件数。これを超えた分は件数だけ分かる。 */
-export const PAGE_SIZE = 30;
+// どの区分を、どの URL から取るか（docs/design.md 5章の 2026-12-18 の追記）。
+//
+// 取りに行くのは、GitHub の PR inbox（https://github.com/pulls/inbox）の画面が自分で使っている
+// 内部のエンドポイント。**公開された API ではない**ので、予告なく変わる。変わったら直す。
 
 /**
- * 検索の条件。
- * @typedef {object} QueryOptions
- * @property {boolean} includeTeamReviews 自分が所属するチーム宛てのレビュー依頼も含めるか
+ * サイドパネルに出す 1 区分。
+ * @typedef {object} SectionDef
+ * @property {string} filter エンドポイントの `filter` に渡す値。区分の識別子も兼ねる
+ * @property {string} title 見出し
+ * @property {boolean} [unconfirmed] 実機で確かめていない値。見出しに「未確認」と出す
  */
 
 /**
- * 2 区分の検索文字列を作る。
- * @param {QueryOptions} options
- * @returns {{ mine: string, review: string }}
+ * 表示する区分の一覧。**区分を足す・外す・並べ替えるのはここ。** 1 区分につき 1 リクエスト。
+ *
+ * いま並んでいるのは、実機の通信で `filter` の値を確かめられたものだけ（2026-12-18）。
+ * 値が確定していない区分（下書き、自分へのレビュー依頼）は入れていない。確定したら 1 行足す:
+ *
+ *   { filter: "<確かめた値>", title: "レビュー依頼" },
+ *
+ * 確かめる前に試すなら `unconfirmed: true` を付ける。その区分が失敗しても、ほかの区分は出る。
+ * @type {readonly Readonly<SectionDef>[]}
  */
-export function buildSearchStrings(options) {
-  const common = "is:pr is:open archived:false";
-  const reviewQualifier = options.includeTeamReviews ? "review-requested" : "user-review-requested";
-  return {
-    mine: `${common} author:@me sort:updated-desc`,
-    review: `${common} ${reviewQualifier}:@me sort:updated-desc`,
-  };
-}
+export const SECTIONS = Object.freeze([
+  Object.freeze({ filter: "needs-action", title: "対応が必要" }),
+  Object.freeze({ filter: "waiting-for-review", title: "レビュー待ち" }),
+  Object.freeze({ filter: "ready-to-merge", title: "マージできる" }),
+]);
 
-/** 検索文字列は変数で渡すので、クエリ本体は固定。 */
-export const GRAPHQL_QUERY = `query MinstrelPulls($mine: String!, $review: String!, $first: Int!) {
-  viewer {
-    login
-  }
-  mine: search(type: ISSUE, first: $first, query: $mine) {
-    issueCount
-    nodes {
-      ...Pr
-    }
-  }
-  review: search(type: ISSUE, first: $first, query: $review) {
-    issueCount
-    nodes {
-      ...Pr
-    }
-  }
-  rateLimit {
-    cost
-    remaining
-    resetAt
-  }
-}
+/** 区分ごとの一覧を返すエンドポイント。 */
+export const INBOX_ENDPOINT = "https://github.com/pulls/inbox/queries";
 
-fragment Pr on PullRequest {
-  number
-  title
-  url
-  isDraft
-  updatedAt
-  repository {
-    nameWithOwner
-  }
-  author {
-    login
-  }
-  reviewDecision
-  commits(last: 1) {
-    nodes {
-      commit {
-        statusCheckRollup {
-          state
-        }
-      }
-    }
-  }
-}`;
+/** 人が見る inbox のページ（確かめるときに開く）。 */
+export const INBOX_PAGE = "https://github.com/pulls/inbox";
 
 /**
- * POST する JSON の中身を作る。
- * @param {QueryOptions} options
- * @returns {{ query: string, variables: { mine: string, review: string, first: number } }}
+ * `max_pr_age` に渡す値。実機で見えたのは `1m` だけで、ほかに取れる値は分かっていない
+ *（「1 か月」の意味だと思われるが未確認）。
  */
-export function buildRequestBody(options) {
-  const { mine, review } = buildSearchStrings(options);
-  return { query: GRAPHQL_QUERY, variables: { mine, review, first: PAGE_SIZE } };
+export const MAX_PR_AGE = "1m";
+
+/**
+ * 送るヘッダー。GitHub の画面が送っていたもののうち、固定の 3 つ。
+ * `x-github-client-version`（GitHub のビルドごとに変わる値）は送らない。固定値を埋めるとすぐ古くなるため。
+ * @type {Readonly<Record<string, string>>}
+ */
+export const INBOX_HEADERS = Object.freeze({
+  Accept: "application/json",
+  "X-Requested-With": "XMLHttpRequest",
+  "GitHub-Verified-Fetch": "true",
+});
+
+/**
+ * 1 区分を取る URL。
+ * @param {string} filter
+ * @returns {string}
+ */
+export function buildInboxUrl(filter) {
+  const params = new URLSearchParams({ filter, max_pr_age: MAX_PR_AGE });
+  return `${INBOX_ENDPOINT}?${params}`;
 }

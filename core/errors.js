@@ -1,158 +1,102 @@
-// GitHub API の応答を「成功」か「どの種類の失敗か」に分ける（docs/design.md 5・6章）。
-// ここで作る文言にトークンは決して含めない。
-
-import { isRecord } from "./pulls.js";
+// 取得の失敗の種類と、画面に出す文言（docs/design.md 5・6章）。
+// 応答そのものを読むのは core/inbox.js。
 
 /**
  * 失敗の種類。
- * - no-token: トークンが未設定
  * - network: 通信そのものに失敗した
- * - unauthorized: トークンが無効か期限切れ（401）
- * - rate-limited: 利用上限に達した
- * - forbidden: トークンの権限が足りない、組織がトークンを認めていない など（403）
+ * - login-required: github.com にログインしていない（ログイン画面や再確認の画面に回された）
+ * - sso-required: 組織のシングルサインオンの画面に回された
+ * - rate-limited: アクセスが多すぎると言われた（429）
+ * - forbidden: アクセスを拒否された（403）
+ * - html-returned: JSON ではなく HTML のページが返った（ログイン画面とは断定できないもの）
  * - server: GitHub 側の障害（5xx）
- * - graphql: クエリが受け付けられなかった（データなしで errors が返った）
+ * - rejected: その区分の問い合わせを受け付けてもらえなかった（400 / 404 / 422）
+ * - github-error: 応答の `error` に何か入っていた
+ * - shape-changed: 応答は返ったが、知っている形ではなかった
  * - unexpected: 上のどれでもない
- * @typedef {"no-token" | "network" | "unauthorized" | "rate-limited" | "forbidden" | "server" | "graphql" | "unexpected"} ErrorKind
+ * @typedef {"network" | "login-required" | "sso-required" | "rate-limited" | "forbidden" | "html-returned" | "server" | "rejected" | "github-error" | "shape-changed" | "unexpected"} ErrorKind
  */
 
 /**
  * @typedef {object} FetchError
  * @property {ErrorKind} kind
- * @property {string} detail GitHub が返した説明など。無ければ空文字
+ * @property {string} detail 補足（HTTP の状態、何が違ったか）。無ければ空文字
+ * @property {number | null} retryAfterSeconds GitHub が指定した待ち時間（秒）。無ければ null
  */
-
-/**
- * `fetch` の結果から、判断に要るものだけを抜き出したもの。
- * @typedef {object} RawResponse
- * @property {number} status HTTP ステータス
- * @property {string | null} rateRemaining `x-ratelimit-remaining` ヘッダー
- * @property {string | null} retryAfter `retry-after` ヘッダー
- * @property {unknown} body JSON として読んだ本文。読めなければ null
- */
-
-/**
- * warning は、データは取れたが一部が欠けたときの説明（無ければ空文字）。
- * @typedef {{ ok: true, data: unknown, warning: string } | { ok: false, error: FetchError }} Interpreted
- */
-
-const MAX_DETAIL_LENGTH = 200;
-
-/**
- * @param {string} text
- * @returns {string}
- */
-function clip(text) {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.length > MAX_DETAIL_LENGTH ? `${oneLine.slice(0, MAX_DETAIL_LENGTH)}…` : oneLine;
-}
-
-/**
- * GraphQL の errors 配列を `{ type, message }` の並びにする。
- * @param {unknown} body
- * @returns {{ type: string, message: string }[]}
- */
-function graphqlErrors(body) {
-  if (!isRecord(body) || !Array.isArray(body.errors)) return [];
-  return body.errors.filter(isRecord).map((error) => ({
-    type: typeof error.type === "string" ? error.type : "",
-    message: typeof error.message === "string" ? error.message : "",
-  }));
-}
-
-/**
- * REST 形式のエラー本文（`{ "message": "…" }`）の説明。
- * @param {unknown} body
- * @returns {string}
- */
-function bodyMessage(body) {
-  return isRecord(body) && typeof body.message === "string" ? body.message : "";
-}
 
 /**
  * @param {ErrorKind} kind
  * @param {string} [detail]
- * @returns {Interpreted}
+ * @param {number | null} [retryAfterSeconds]
+ * @returns {{ ok: false, error: FetchError }}
  */
-function failure(kind, detail = "") {
-  return { ok: false, error: { kind, detail: clip(detail) } };
+export function failure(kind, detail = "", retryAfterSeconds = null) {
+  return { ok: false, error: { kind, detail, retryAfterSeconds } };
 }
 
 /**
- * GitHub GraphQL API の応答を解釈する。
- * @param {RawResponse} response
- * @returns {Interpreted}
+ * どの区分でも同じ結果になるはずの失敗。1 つ出たら、残りの区分は取りに行かない。
+ * @type {ReadonlySet<ErrorKind>}
  */
-export function interpretResponse(response) {
-  const { status, body } = response;
-  const errors = graphqlErrors(body);
-  const firstMessage = errors[0]?.message ?? "";
-  const message = bodyMessage(body) || firstMessage;
+const WHOLE_KINDS = new Set([
+  "network",
+  "login-required",
+  "sso-required",
+  "rate-limited",
+  "forbidden",
+  "html-returned",
+]);
 
-  if (status === 401) return failure("unauthorized", message);
-
-  if (status === 403 || status === 429) {
-    const limited =
-      status === 429 ||
-      response.rateRemaining === "0" ||
-      response.retryAfter !== null ||
-      /rate limit/i.test(message);
-    return failure(limited ? "rate-limited" : "forbidden", message);
-  }
-
-  if (status >= 500) return failure("server", message);
-  if (status < 200 || status >= 300) return failure("unexpected", message || `HTTP ${status}`);
-
-  if (errors.some((error) => error.type === "RATE_LIMITED")) {
-    return failure("rate-limited", firstMessage);
-  }
-
-  const data = isRecord(body) ? body.data : null;
-  if (!isRecord(data)) {
-    return errors.length > 0
-      ? failure("graphql", firstMessage)
-      : failure("unexpected", "応答にデータがありません");
-  }
-
-  // データと errors が両方返ることがある（一部のリポジトリだけ読めない、など）。取れた分は出す。
-  return { ok: true, data, warning: clip(firstMessage) };
+/**
+ * 全体に関わる失敗か（そうでなければ、その区分だけの失敗）。
+ * @param {FetchError} error
+ * @returns {boolean}
+ */
+export function affectsAll(error) {
+  return WHOLE_KINDS.has(error.kind);
 }
 
 /** @type {Record<ErrorKind, string>} */
 const MESSAGES = {
-  "no-token": "GitHub のトークンが設定されていません。",
   network: "GitHub に接続できませんでした。ネットワークを確認してください。",
-  unauthorized: "トークンが無効か、期限が切れています。設定で貼り直してください。",
-  "rate-limited": "GitHub API の利用上限に達しました。しばらくすると再開します。",
-  forbidden: "トークンの権限が足りないか、組織がこのトークンを許可していません。",
+  "login-required": "github.com にログインしてください。",
+  "sso-required": "組織のシングルサインオンの認証が必要です。github.com で認証してください。",
+  "rate-limited": "GitHub へのアクセスが多すぎると言われました。しばらくすると再開します。",
+  forbidden: "GitHub にアクセスを拒否されました。",
+  "html-returned":
+    "データではなくページが返りました。ログインが切れているか、GitHub の応答の形が変わった可能性があります。",
   server: "GitHub 側で障害が起きているようです。",
-  graphql: "GitHub が問い合わせを受け付けませんでした。",
+  rejected:
+    "GitHub がこの区分の問い合わせを受け付けませんでした。区分の指定が変わった可能性があります。",
+  "github-error": "GitHub がエラーを返しました。",
+  "shape-changed": "GitHub の応答の形が変わった可能性があります。",
   unexpected: "予期しない応答が返りました。",
 };
 
-/** トークンを直せば解決しうる失敗。設定への導線を出す。 */
-const NEEDS_SETTINGS = new Set(["no-token", "unauthorized", "forbidden"]);
+/**
+ * 失敗したときに画面へ出す導線。
+ * - login: ログインページを開く
+ * - inbox: github.com の PR inbox を開く（実物の画面を見て確かめる・認証する）
+ * @typedef {"login" | "inbox" | null} ErrorAction
+ */
+
+/** @type {Partial<Record<ErrorKind, ErrorAction>>} */
+const ACTIONS = {
+  "login-required": "login",
+  "sso-required": "inbox",
+  forbidden: "inbox",
+  "html-returned": "inbox",
+};
 
 /**
- * サイドパネルに 1 行で出す文言と、設定への導線を出すかどうか。
+ * 画面に 1 行で出す文言と、添える導線。
  * @param {FetchError} error
- * @returns {{ text: string, offerSettings: boolean }}
+ * @returns {{ text: string, action: ErrorAction }}
  */
 export function describeError(error) {
   const base = MESSAGES[error.kind];
-  // 401 は理由が決まっているので、GitHub の説明（"Bad credentials"）は足さない。
-  const showDetail = error.detail !== "" && error.kind !== "unauthorized";
   return {
-    text: showDetail ? `${base}（${error.detail}）` : base,
-    offerSettings: NEEDS_SETTINGS.has(error.kind),
+    text: error.detail === "" ? base : `${base}（${error.detail}）`,
+    action: ACTIONS[error.kind] ?? null,
   };
-}
-
-/**
- * 一部が欠けたときに出す文言。
- * @param {string} warning
- * @returns {string}
- */
-export function describeWarning(warning) {
-  return `一部の情報を取得できませんでした（${warning}）`;
 }

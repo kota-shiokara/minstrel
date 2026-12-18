@@ -1,42 +1,44 @@
-// GraphQL の応答（data）を、サイドパネルに出す形へ変換する（docs/design.md 4・5章）。
+// サイドパネルに出すデータの形と、その表記（docs/design.md 4・5章）。
+// GitHub の応答からこの形を作るのは core/inbox.js。
 
-/** @typedef {"approved" | "changes-requested" | "review-required" | "none"} ReviewState */
-/** @typedef {"success" | "failure" | "pending" | "none"} CiState */
+/** @typedef {import("./errors.js").FetchError} FetchError */
+/** @typedef {import("./query.js").SectionDef} SectionDef */
 
 /**
- * 一覧の 1 行。
+ * 一覧の 1 行。応答から読めなかった項目は「なし」（空文字・null）になる。
  * @typedef {object} PullItem
- * @property {string} url PR の URL
+ * @property {string} url PR の URL（必ず https://github.com/ で始まる）
  * @property {string} repo `owner/repo`
  * @property {number} number
- * @property {string} title
+ * @property {string} title 読めなければ空文字
  * @property {boolean} isDraft
- * @property {string} author 作者のログイン名
- * @property {string} updatedAt ISO 8601
- * @property {ReviewState} review
- * @property {CiState} ci
+ * @property {string} author 作者のログイン名。読めなければ空文字
+ * @property {number | null} commentCount
+ * @property {string} updatedAt ISO 8601。読めなければ空文字
+ * @property {{ done: number, total: number } | null} tasks タスクリストの進み。無ければ null
  */
 
 /**
- * 一覧の 1 区分。count は GitHub 上の総数で、items の数より多いことがある。
+ * 一覧の 1 区分。error があるときは、その区分だけ取得に失敗している（items は空）。
  * @typedef {object} PullSection
- * @property {number} count
+ * @property {string} filter 区分の識別子（core/query.js の SECTIONS の filter）
+ * @property {string} title 見出し
+ * @property {boolean} unconfirmed 実機で確かめていない区分
+ * @property {number} count GitHub 上の総数。items の数より多いことがある
  * @property {PullItem[]} items
- */
-
-/**
- * @typedef {object} RateLimit
- * @property {number} remaining
- * @property {string} resetAt ISO 8601
+ * @property {string[]} warnings 読めはしたが怪しい点
+ * @property {FetchError | null} error
  */
 
 /**
  * サイドパネルに出すデータ全体。
  * @typedef {object} PanelData
- * @property {PullSection} mine 自分が出した PR
- * @property {PullSection} review レビュー依頼
- * @property {string} viewerLogin トークンの持ち主。取れなければ空文字
- * @property {RateLimit | null} rateLimit
+ * @property {PullSection[]} sections
+ */
+
+/**
+ * 2 区分以上をまとめた結果。全体に関わる失敗（未ログインなど）のときだけ ok: false。
+ * @typedef {{ ok: true, data: PanelData, failed: number } | { ok: false, error: FetchError }} FetchResult
  */
 
 /**
@@ -48,174 +50,45 @@ export function isRecord(value) {
 }
 
 /**
- * `reviewDecision` を表示用の状態にする。
- * null（レビュー必須でないリポジトリなど）や知らない値は「なし」。
- * @param {unknown} decision
- * @returns {ReviewState}
- */
-export function toReviewState(decision) {
-  switch (decision) {
-    case "APPROVED":
-      return "approved";
-    case "CHANGES_REQUESTED":
-      return "changes-requested";
-    case "REVIEW_REQUIRED":
-      return "review-required";
-    default:
-      return "none";
-  }
-}
-
-/**
- * `statusCheckRollup.state` を表示用の状態にする。
- * CI が無い（null）・知らない値は「なし」。
- * @param {unknown} state
- * @returns {CiState}
- */
-export function toCiState(state) {
-  switch (state) {
-    case "SUCCESS":
-      return "success";
-    case "FAILURE":
-    case "ERROR":
-      return "failure";
-    case "PENDING":
-    case "EXPECTED":
-      return "pending";
-    default:
-      return "none";
-  }
-}
-
-/** @type {Record<ReviewState, string>} */
-const REVIEW_LABELS = {
-  approved: "承認済み",
-  "changes-requested": "変更要求",
-  "review-required": "レビュー待ち",
-  none: "",
-};
-
-/** @type {Record<CiState, string>} */
-const CI_LABELS = {
-  success: "CI 成功",
-  failure: "CI 失敗",
-  pending: "CI 実行中",
-  none: "",
-};
-
-/**
- * レビュー状態の表示名。「なし」は空文字（何も出さない）。
- * @param {ReviewState} state
- * @returns {string}
- */
-export function reviewLabel(state) {
-  return REVIEW_LABELS[state];
-}
-
-/**
- * CI 状態の表示名。「なし」は空文字（何も出さない）。
- * @param {CiState} state
- * @returns {string}
- */
-export function ciLabel(state) {
-  return CI_LABELS[state];
-}
-
-/**
- * 最新コミットの CI の state を取り出す。無ければ null。
- * @param {unknown} commits
- * @returns {unknown}
- */
-function rollupState(commits) {
-  if (!isRecord(commits) || !Array.isArray(commits.nodes)) return null;
-  const last = commits.nodes.at(-1);
-  if (!isRecord(last) || !isRecord(last.commit)) return null;
-  const rollup = last.commit.statusCheckRollup;
-  return isRecord(rollup) ? rollup.state : null;
-}
-
-/**
- * 検索結果の 1 件を行にする。PR として読めないもの（null、空のオブジェクトなど）は null。
- * @param {unknown} node
- * @returns {PullItem | null}
- */
-export function toPullItem(node) {
-  if (!isRecord(node)) return null;
-  const { url, number, title } = node;
-  if (typeof url !== "string" || typeof number !== "number" || typeof title !== "string") {
-    return null;
-  }
-  const repo = isRecord(node.repository) ? node.repository.nameWithOwner : null;
-  // 作者のアカウントが消えていると author は null になる。GitHub の表示に合わせて ghost とする。
-  const author = isRecord(node.author) ? node.author.login : null;
-  return {
-    url,
-    repo: typeof repo === "string" ? repo : "",
-    number,
-    title,
-    isDraft: node.isDraft === true,
-    author: typeof author === "string" ? author : "ghost",
-    updatedAt: typeof node.updatedAt === "string" ? node.updatedAt : "",
-    review: toReviewState(node.reviewDecision),
-    ci: toCiState(rollupState(node.commits)),
-  };
-}
-
-/**
- * @param {unknown} search
+ * 区分の定義と、その区分を読んだ結果から、表示用の 1 区分を作る。
+ * @param {Readonly<SectionDef>} def
+ * @param {import("./inbox.js").SectionResult} result
  * @returns {PullSection}
  */
-function toSection(search) {
-  if (!isRecord(search)) return { count: 0, items: [] };
-  const nodes = Array.isArray(search.nodes) ? search.nodes : [];
-  /** @type {PullItem[]} */
-  const items = [];
-  for (const node of nodes) {
-    const item = toPullItem(node);
-    if (item) items.push(item);
-  }
-  // 並び順は GitHub の検索（sort:updated-desc）のまま。ここでは並べ替えない。
-  const count = typeof search.issueCount === "number" ? search.issueCount : items.length;
-  return { count: Math.max(count, items.length), items };
+export function toSection(def, result) {
+  const base = { filter: def.filter, title: def.title, unconfirmed: def.unconfirmed === true };
+  return result.ok
+    ? { ...base, ...result.content, error: null }
+    : { ...base, count: 0, items: [], warnings: [], error: result.error };
 }
 
 /**
- * @param {unknown} rateLimit
- * @returns {RateLimit | null}
- */
-function toRateLimit(rateLimit) {
-  if (!isRecord(rateLimit) || typeof rateLimit.remaining !== "number") return null;
-  return {
-    remaining: rateLimit.remaining,
-    resetAt: typeof rateLimit.resetAt === "string" ? rateLimit.resetAt : "",
-  };
-}
-
-/**
- * GraphQL の応答の `data` を表示用データにする。欠けている部分は空として扱う。
- * @param {unknown} data
- * @returns {PanelData}
- */
-export function toPanelData(data) {
-  const root = isRecord(data) ? data : {};
-  const login = isRecord(root.viewer) ? root.viewer.login : null;
-  return {
-    mine: toSection(root.mine),
-    review: toSection(root.review),
-    viewerLogin: typeof login === "string" ? login : "",
-    rateLimit: toRateLimit(root.rateLimit),
-  };
-}
-
-/**
- * 見出しの横に出す件数。取り切れていないときは、そのことが分かる形にする。
+ * 見出しの横に出す件数。取り切れていないときは、そのことが分かる形にする。失敗した区分には出さない。
  * @param {PullSection} section
  * @returns {string}
  */
 export function countLabel(section) {
+  if (section.error) return "";
   return section.count > section.items.length
     ? `(${section.count}・うち ${section.items.length} 件を表示)`
     : `(${section.count})`;
+}
+
+/**
+ * 更新日時を「3 時間前」の形にする。読めない日時は空文字。
+ * @param {string} iso
+ * @param {number} now 今の時刻（ミリ秒）
+ * @returns {string}
+ */
+export function relativeTime(iso, now) {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "";
+  const minutes = Math.floor((now - then) / 60_000);
+  if (minutes < 1) return "たった今";
+  if (minutes < 60) return `${minutes} 分前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 時間前`;
+  return `${Math.floor(hours / 24)} 日前`;
 }
 
 /**
@@ -225,9 +98,19 @@ export function countLabel(section) {
  */
 export function readCache(raw) {
   if (!isRecord(raw) || typeof raw.fetchedAt !== "number" || !isRecord(raw.data)) return null;
-  const { mine, review, viewerLogin } = raw.data;
-  if (!isSection(mine) || !isSection(review) || typeof viewerLogin !== "string") return null;
-  return { fetchedAt: raw.fetchedAt, data: { mine, review, viewerLogin, rateLimit: null } };
+  const { sections } = raw.data;
+  if (!Array.isArray(sections) || !sections.every(isSection)) return null;
+  return { fetchedAt: raw.fetchedAt, data: { sections } };
+}
+
+/**
+ * 保存する形にする。失敗した区分は残さない（次に開いたとき、古い失敗を出さないため）。
+ * @param {PanelData} data
+ * @param {number} fetchedAt
+ * @returns {{ fetchedAt: number, data: PanelData }}
+ */
+export function toCache(data, fetchedAt) {
+  return { fetchedAt, data: { sections: data.sections.filter((section) => !section.error) } };
 }
 
 /**
@@ -237,9 +120,15 @@ export function readCache(raw) {
 function isSection(value) {
   return (
     isRecord(value) &&
+    typeof value.filter === "string" &&
+    typeof value.title === "string" &&
+    typeof value.unconfirmed === "boolean" &&
     typeof value.count === "number" &&
     Array.isArray(value.items) &&
-    value.items.every(isPullItem)
+    value.items.every(isPullItem) &&
+    Array.isArray(value.warnings) &&
+    value.warnings.every((warning) => typeof warning === "string") &&
+    value.error === null
   );
 }
 
@@ -248,18 +137,19 @@ function isSection(value) {
  * @returns {value is PullItem}
  */
 function isPullItem(value) {
+  if (!isRecord(value)) return false;
+  const { tasks } = value;
   return (
-    isRecord(value) &&
     typeof value.url === "string" &&
+    value.url.startsWith("https://github.com/") &&
     typeof value.repo === "string" &&
     typeof value.number === "number" &&
     typeof value.title === "string" &&
     typeof value.isDraft === "boolean" &&
     typeof value.author === "string" &&
+    (value.commentCount === null || typeof value.commentCount === "number") &&
     typeof value.updatedAt === "string" &&
-    typeof value.review === "string" &&
-    reviewLabel(/** @type {ReviewState} */ (value.review)) !== undefined &&
-    typeof value.ci === "string" &&
-    ciLabel(/** @type {CiState} */ (value.ci)) !== undefined
+    (tasks === null ||
+      (isRecord(tasks) && typeof tasks.done === "number" && typeof tasks.total === "number"))
   );
 }
