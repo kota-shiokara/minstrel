@@ -140,6 +140,69 @@ h2 {
   font-weight: 600;
 }
 
+/* 区分の見出しは、中のボタンが余白を持つ。 */
+.section-heading {
+  padding: 0;
+}
+
+/* 区分の見出し。押すと、その区分の一覧を折りたたむ／開く。 */
+.section-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  align-items: baseline;
+  width: 100%;
+  padding: 10px 12px 4px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.section-toggle:hover {
+  background: var(--hover);
+}
+
+.section-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 開閉の向き。開いているときは下向き、閉じているときは右向き。 */
+.chevron::before {
+  display: inline-block;
+  width: 1em;
+  content: "▾";
+}
+
+.section-toggle[aria-expanded="false"] .chevron::before {
+  content: "▸";
+}
+
+.section-toggle[aria-expanded="false"] {
+  padding-bottom: 10px;
+}
+
+.badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.badge.error {
+  background: var(--error-bg);
+  color: var(--bad);
+}
+
+.badge.warning {
+  background: var(--notice-bg);
+  color: var(--wait);
+}
+
 .count {
   color: var(--muted);
   font-weight: 400;
@@ -154,6 +217,19 @@ h2 {
 .pulls .empty {
   padding: 4px 12px 8px;
   color: var(--muted);
+}
+
+/* その区分だけ取得に失敗したとき。 */
+.pulls .empty.error {
+  color: var(--bad);
+}
+
+/* 区分ごとの注意書き（読めない項目があった、など）。 */
+.note {
+  margin: 0;
+  padding: 2px 12px 4px;
+  color: var(--wait);
+  font-size: 11px;
 }
 
 .pull {
@@ -203,35 +279,9 @@ h2 {
   font-size: 11px;
 }
 
-.state {
-  white-space: nowrap;
-}
-
-.state.approved,
-.state.success {
-  color: var(--ok);
-}
-
-.state.changes-requested,
-.state.failure {
-  color: var(--bad);
-}
-
-.state.review-required,
-.state.pending {
-  color: var(--wait);
-}
-
 /* 取得に失敗して前回の結果を出しているとき、一覧を薄くする。 */
 .stale .pulls {
   opacity: 0.55;
-}
-
-.viewer {
-  margin: 0;
-  padding: 10px 12px;
-  color: var(--muted);
-  font-size: 11px;
 }
 
 .setup {

@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  DEFAULT_SETTINGS,
-  LOW_REMAINING,
-  nextDelay,
-  normalizeSettings,
-  normalizeToken,
-} from "./settings.js";
+import { DEFAULT_SETTINGS, nextDelay, normalizeSettings } from "./settings.js";
 
 test("既定は 3 分ごと", () => {
   assert.equal(DEFAULT_SETTINGS.intervalMinutes, 3);
@@ -16,16 +10,16 @@ test("保存物が無い・壊れているときは既定の設定", () => {
   assert.deepEqual(normalizeSettings(undefined), DEFAULT_SETTINGS);
   assert.deepEqual(normalizeSettings(null), DEFAULT_SETTINGS);
   assert.deepEqual(normalizeSettings("x"), DEFAULT_SETTINGS);
-  assert.deepEqual(
-    normalizeSettings({ intervalMinutes: "abc", includeTeamReviews: "yes" }),
-    DEFAULT_SETTINGS,
-  );
+  assert.deepEqual(normalizeSettings({ intervalMinutes: "abc" }), DEFAULT_SETTINGS);
 });
 
 test("保存された設定をそのまま使う", () => {
+  assert.deepEqual(normalizeSettings({ intervalMinutes: 10 }), { intervalMinutes: 10 });
+});
+
+test("使わなくなった項目（チーム宛てを含めるか）が残っていても、捨てる", () => {
   assert.deepEqual(normalizeSettings({ intervalMinutes: 10, includeTeamReviews: false }), {
     intervalMinutes: 10,
-    includeTeamReviews: false,
   });
 });
 
@@ -37,32 +31,38 @@ test("間隔は 1〜60 分の整数に収める（画面の入力は文字列で
   assert.equal(normalizeSettings({ intervalMinutes: "5" }).intervalMinutes, 5);
 });
 
-test("トークンは前後の空白と改行を落とす", () => {
-  assert.equal(normalizeToken("  abc\n"), "abc");
-  assert.equal(normalizeToken("   "), "");
-  assert.equal(normalizeToken(undefined), "");
-  assert.equal(normalizeToken(123), "");
-});
-
 test("次の取得は設定の間隔のあと", () => {
-  assert.deepEqual(nextDelay({ intervalMinutes: 3, remaining: 4900 }), {
+  assert.deepEqual(nextDelay({ intervalMinutes: 3, failures: 0 }), {
     delayMs: 180_000,
     slowed: false,
   });
 });
 
-test("残りが分からないときは遅らせない", () => {
-  assert.deepEqual(nextDelay({ intervalMinutes: 3, remaining: null }), {
-    delayMs: 180_000,
-    slowed: false,
-  });
-});
-
-test("利用上限の残りが少なくなったら間隔を延ばす", () => {
-  assert.deepEqual(nextDelay({ intervalMinutes: 3, remaining: LOW_REMAINING - 1 }), {
-    delayMs: 900_000,
+test("失敗が続いたら、1 回ごとに間隔を 2 倍に延ばす", () => {
+  assert.deepEqual(nextDelay({ intervalMinutes: 3, failures: 1 }), {
+    delayMs: 360_000,
     slowed: true,
   });
-  assert.equal(nextDelay({ intervalMinutes: 3, remaining: 0 }).slowed, true);
-  assert.equal(nextDelay({ intervalMinutes: 3, remaining: LOW_REMAINING }).slowed, false);
+  assert.equal(nextDelay({ intervalMinutes: 3, failures: 2 }).delayMs, 720_000);
+  assert.equal(nextDelay({ intervalMinutes: 3, failures: 3 }).delayMs, 1_440_000);
+});
+
+test("延ばしても 60 分まで。何回失敗しても止めはしない", () => {
+  assert.equal(nextDelay({ intervalMinutes: 3, failures: 5 }).delayMs, 3_600_000);
+  assert.equal(nextDelay({ intervalMinutes: 3, failures: 500 }).delayMs, 3_600_000);
+  assert.deepEqual(nextDelay({ intervalMinutes: 60, failures: 4 }), {
+    delayMs: 3_600_000,
+    slowed: false,
+  });
+});
+
+test("GitHub が待ち時間を指定してきたら、それより短くはしない", () => {
+  assert.deepEqual(nextDelay({ intervalMinutes: 3, failures: 1, retryAfterSeconds: 1800 }), {
+    delayMs: 1_800_000,
+    slowed: true,
+  });
+  assert.equal(
+    nextDelay({ intervalMinutes: 3, failures: 1, retryAfterSeconds: 10 }).delayMs,
+    360_000,
+  );
 });

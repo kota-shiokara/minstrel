@@ -1,59 +1,60 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRequestBody, buildSearchStrings, GRAPHQL_QUERY, PAGE_SIZE } from "./query.js";
+import {
+  buildInboxUrl,
+  INBOX_ENDPOINT,
+  INBOX_HEADERS,
+  INBOX_PAGE,
+  MAX_PR_AGE,
+  SECTIONS,
+} from "./query.js";
 
-test("自分が出した PR は、開いていてアーカイブされていないものを更新の新しい順に探す", () => {
-  const { mine } = buildSearchStrings({ includeTeamReviews: true });
-  assert.equal(mine, "is:pr is:open archived:false author:@me sort:updated-desc");
-});
-
-test("レビュー依頼は、チーム宛てを含めるなら review-requested を使う", () => {
-  const { review } = buildSearchStrings({ includeTeamReviews: true });
-  assert.equal(review, "is:pr is:open archived:false review-requested:@me sort:updated-desc");
-});
-
-test("レビュー依頼は、チーム宛てを含めないなら user-review-requested を使う", () => {
-  const { review } = buildSearchStrings({ includeTeamReviews: false });
-  assert.equal(review, "is:pr is:open archived:false user-review-requested:@me sort:updated-desc");
-});
-
-test("チーム宛ての設定は、自分が出した PR の検索を変えない", () => {
-  assert.equal(
-    buildSearchStrings({ includeTeamReviews: true }).mine,
-    buildSearchStrings({ includeTeamReviews: false }).mine,
+test("既定の区分は、実機で filter の値を確かめられた 3 つだけ", () => {
+  assert.deepEqual(
+    SECTIONS.map((section) => section.filter),
+    ["needs-action", "waiting-for-review", "ready-to-merge"],
   );
 });
 
-test("検索 2 本と利用上限を 1 つのクエリで取る", () => {
-  assert.equal(GRAPHQL_QUERY.match(/\bquery\b/g)?.length, 3, "操作は 1 つ（残りは引数名）");
-  assert.match(GRAPHQL_QUERY, /mine: search\(type: ISSUE, first: \$first, query: \$mine\)/);
-  assert.match(GRAPHQL_QUERY, /review: search\(type: ISSUE, first: \$first, query: \$review\)/);
-  assert.match(GRAPHQL_QUERY, /rateLimit \{\s+cost\s+remaining\s+resetAt\s+\}/);
-});
-
-test("Draft・レビュー状態・CI を取る", () => {
-  for (const field of ["isDraft", "reviewDecision", "statusCheckRollup", "issueCount"]) {
-    assert.ok(GRAPHQL_QUERY.includes(field), `${field} を含む`);
+test("確かめていない区分を既定に入れるなら、未確認の印を付ける", () => {
+  const confirmed = new Set(["needs-action", "waiting-for-review", "ready-to-merge"]);
+  for (const section of SECTIONS) {
+    if (!confirmed.has(section.filter)) assert.equal(section.unconfirmed, true, section.filter);
   }
 });
 
-test("アバターは取らない（通信先を増やさない）", () => {
-  assert.ok(!GRAPHQL_QUERY.includes("avatarUrl"));
+test("区分には見出しがあり、filter は重複しない", () => {
+  for (const section of SECTIONS) assert.ok(section.title.length > 0, section.filter);
+  assert.equal(new Set(SECTIONS.map((section) => section.filter)).size, SECTIONS.length);
 });
 
-test("クエリの波かっこと丸かっこが釣り合っている", () => {
-  /** @param {string} ch */
-  const count = (ch) => GRAPHQL_QUERY.split(ch).length - 1;
-  assert.equal(count("{"), count("}"));
-  assert.equal(count("("), count(")"));
+test("取りに行くのは github.com の PR inbox のエンドポイント", () => {
+  assert.equal(INBOX_ENDPOINT, "https://github.com/pulls/inbox/queries");
+  assert.equal(INBOX_PAGE, "https://github.com/pulls/inbox");
+  assert.equal(
+    buildInboxUrl("waiting-for-review"),
+    "https://github.com/pulls/inbox/queries?filter=waiting-for-review&max_pr_age=1m",
+  );
 });
 
-test("リクエスト本体は、検索文字列を変数として渡す", () => {
-  const body = buildRequestBody({ includeTeamReviews: false });
-  assert.equal(body.query, GRAPHQL_QUERY);
-  assert.deepEqual(body.variables, {
-    ...buildSearchStrings({ includeTeamReviews: false }),
-    first: PAGE_SIZE,
-  });
-  assert.equal(PAGE_SIZE, 30);
+test("URL には filter と max_pr_age のほかに何も付けない（個人の情報を載せない）", () => {
+  for (const section of SECTIONS) {
+    const parsed = new URL(buildInboxUrl(section.filter));
+    assert.equal(parsed.origin + parsed.pathname, INBOX_ENDPOINT);
+    assert.deepEqual([...parsed.searchParams.keys()], ["filter", "max_pr_age"]);
+    assert.equal(parsed.searchParams.get("filter"), section.filter);
+    assert.equal(parsed.searchParams.get("max_pr_age"), MAX_PR_AGE);
+  }
+});
+
+test("filter の値は URL 用に符号化する", () => {
+  assert.equal(new URL(buildInboxUrl("a b&c=d")).searchParams.get("filter"), "a b&c=d");
+});
+
+test("送るヘッダーは固定の 3 つ。ビルドごとに変わる値や認証の値は入れない", () => {
+  assert.deepEqual(
+    Object.keys(INBOX_HEADERS).map((name) => name.toLowerCase()),
+    ["accept", "x-requested-with", "github-verified-fetch"],
+  );
+  assert.equal(INBOX_HEADERS.Accept, "application/json");
 });
