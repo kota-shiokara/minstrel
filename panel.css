@@ -1,0 +1,309 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --border: #d1d9e0;
+  --hover: #f3f5f7;
+  --accent: #0969da;
+  --ok: #1a7f37;
+  --bad: #cf222e;
+  --wait: #9a6700;
+  --notice-bg: #fff8c5;
+  --error-bg: #ffebe9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #f0f6fc;
+    --muted: #9198a1;
+    --border: #3d444d;
+    --hover: #151b23;
+    --accent: #4493f8;
+    --ok: #3fb950;
+    --bad: #f85149;
+    --wait: #d29922;
+    --notice-bg: #3a2d0a;
+    --error-bg: #3c1618;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    13px / 1.45 system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.bar h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--hover);
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button.icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-color: transparent;
+  font-size: 15px;
+  line-height: 1;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.notices p {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--notice-bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.notices p.error {
+  background: var(--error-bg);
+}
+
+h2 {
+  margin: 0;
+  padding: 10px 12px 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.pulls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pulls .empty {
+  padding: 4px 12px 8px;
+  color: var(--muted);
+}
+
+.pull {
+  display: block;
+  padding: 6px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.pull:hover {
+  background: var(--hover);
+}
+
+.pull .title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.pull .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pull .repo {
+  overflow-wrap: anywhere;
+}
+
+.pull.draft .title,
+.pull.draft .repo,
+.pull.draft .author {
+  opacity: 0.6;
+}
+
+.tag {
+  margin-right: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.state {
+  white-space: nowrap;
+}
+
+.state.approved,
+.state.success {
+  color: var(--ok);
+}
+
+.state.changes-requested,
+.state.failure {
+  color: var(--bad);
+}
+
+.state.review-required,
+.state.pending {
+  color: var(--wait);
+}
+
+/* 取得に失敗して前回の結果を出しているとき、一覧を薄くする。 */
+.stale .pulls {
+  opacity: 0.55;
+}
+
+.viewer {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.setup {
+  padding: 8px 0 16px;
+}
+
+.setup p,
+.setup button {
+  margin: 4px 12px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#settings-view {
+  padding-bottom: 16px;
+}
+
+#settings-view form {
+  display: grid;
+  gap: 6px;
+  margin: 0 12px 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+#settings-view > .hint,
+#settings-view > button {
+  margin: 0 12px 10px;
+}
+
+label {
+  font-weight: 600;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+
+input[type="password"],
+input[type="number"] {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+input[type="number"] {
+  width: 6em;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+details ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+a {
+  color: var(--accent);
+}
