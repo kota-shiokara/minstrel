@@ -19,6 +19,12 @@ npm run check   # manifest の検査・lint・型検査・テスト
 npm run fix     # 整形と安全な lint 修正
 ```
 
+## 設計
+
+検討の経緯と設計は [docs/](./docs/) にある。まず [docs/README.md](./docs/README.md)（現在地と結論）を読み、設計本体は [docs/design.md](./docs/design.md)。未決事項は design.md の 9 章。
+
+文書は追記が基本で、変えたときは末尾の更新履歴に残す。
+
 ## 現状（2026-12-17）
 
 - 雛形を置いただけ。`background.js` と `core/example.js` は見本で、最初の実装で置き換える。試作はまだ無い。
